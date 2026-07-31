@@ -305,7 +305,7 @@ select{cursor:pointer}
 }
 
 .btn-cantar{
-  position:sticky;bottom:14px;z-index:45;width:100%;margin-top:18px;
+  position:sticky;bottom:14px;z-index:45;width:100%;margin:18px 0 8px;
   font-size:1.4rem;padding:20px;border-radius:20px;font-family:var(--display);
   text-transform:uppercase;letter-spacing:.06em;
   background:linear-gradient(135deg,var(--dorado),var(--col-o));color:#2A1E4D;border:0;
@@ -314,11 +314,15 @@ select{cursor:pointer}
 }
 .btn-cantar:hover{filter:brightness(1.08)}
 .btn-cantar:active{transform:scale(.97)}
-.btn-cantar[disabled]{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn-cantar[disabled]{
+  background:var(--panel-solido);color:var(--texto-suave);
+  border:1px solid var(--borde);box-shadow:0 -6px 18px rgba(0,0,0,.35);
+  cursor:not-allowed;opacity:1;
+}
 .btn-cantar.listo{animation:pulsoBoton 1.5s ease-in-out infinite}
 
 /* ---------- 8. CARTONES ---------- */
-.cartones{display:grid;gap:16px;grid-template-columns:1fr;margin-top:16px}
+.cartones{display:grid;gap:16px;grid-template-columns:1fr;margin-top:16px;padding-bottom:6px}
 .cartones > *{min-width:0}
 @media(min-width:720px){.cartones{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:1180px){.cartones{grid-template-columns:repeat(3,1fr)}}
@@ -356,6 +360,13 @@ select{cursor:pointer}
 .casilla.libre::after{display:none}
 .casilla.vacia{background:transparent;border-style:dashed;cursor:default;opacity:.4}
 .casilla.en-linea{box-shadow:inset 0 0 0 3px var(--dorado)}
+.casilla.marcada.errada{
+  background:repeating-linear-gradient(45deg,#E63946,#E63946 7px,#A81E29 7px,#A81E29 14px);
+  color:#fff;box-shadow:inset 0 0 0 3px rgba(255,255,255,.55);
+}
+.casilla.marcada.errada::after{border-color:rgba(255,255,255,.5)}
+.estado-carton.alerta{background:rgba(230,57,70,.22);color:#FFB3B9}
+.etiqueta-falta.mala{background:var(--col-b);color:#fff}
 .casilla.cantada-sin-marcar{animation:recordatorio 1.6s ease-in-out infinite}
 .estado-carton{
   margin-top:10px;font-size:.82rem;font-weight:700;text-align:center;
@@ -392,6 +403,7 @@ select{cursor:pointer}
 }
 .jugador-fila.cerca{border-color:var(--dorado);background:rgba(255,201,60,.12)}
 .jugador-fila.gano{border-color:var(--col-g);background:rgba(30,174,110,.14)}
+.jugador-fila.errada{border-color:var(--col-b);background:rgba(230,57,70,.10)}
 .jugador-linea1{display:flex;align-items:center;gap:9px;justify-content:space-between}
 .jugador-nombre{font-family:var(--display);font-size:.98rem;display:flex;align-items:center;gap:8px;min-width:0}
 .jugador-nombre b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1488,10 +1500,11 @@ function evaluar(c, cantadas) {
 /** Resumen de un jugador para el panel del presentador. */
 function resumirJugador(j, cantadas) {
   const cartones = j && j.cartones ? Object.keys(j.cartones).map((k) => sanear(j.cartones[k])) : [];
-  let mejorFalta = 99, marcadas = 0, total = 0, gano = false, patron = '';
+  let mejorFalta = 99, marcadas = 0, total = 0, gano = false, patron = '', erradas = [];
   cartones.forEach((c) => {
     const r = evaluar(c, cantadas);
     marcadas += r.marcadas; total += r.total;
+    erradas = erradas.concat(r.sinCantar);
     if (r.valido) { gano = true; patron = r.patrones[r.patrones.length - 1]; }
     if (!r.valido && r.faltanLinea < mejorFalta) mejorFalta = r.faltanLinea;
   });
@@ -1499,6 +1512,7 @@ function resumirJugador(j, cantadas) {
     nombre: (j && j.nombre) || 'Jugador',
     conectado: !!(j && j.conectado),
     numeros: cartones.map((c) => c.n).filter(Boolean).sort((a, b) => a - b),
+    erradas: erradas,
     cartones: cartones.length,
     marcadas: marcadas, total: total,
     falta: mejorFalta === 99 ? 0 : mejorFalta,
@@ -2093,6 +2107,8 @@ function dibujarJugadores() {
   const filas = claves.map((k) => ({ uid: k, r: resumirJugador(app.jugadores[k], app.cantadas) }));
   filas.sort((a, b) => {
     if (a.r.gano !== b.r.gano) return a.r.gano ? -1 : 1;
+    const ea = a.r.erradas.length > 0, eb = b.r.erradas.length > 0;
+    if (ea !== eb) return ea ? -1 : 1;          // los que marcan mal, arriba
     if (a.r.falta !== b.r.falta) return a.r.falta - b.r.falta;
     return b.r.progreso - a.r.progreso;
   });
@@ -2100,12 +2116,15 @@ function dibujarJugadores() {
   lista.innerHTML = '';
   filas.forEach(({ uid, r }) => {
     const li = document.createElement('li');
-    li.className = 'jugador-fila' + (r.gano ? ' gano' : (r.falta === 1 ? ' cerca' : ''));
+    li.className = 'jugador-fila' + (r.gano ? ' gano' : (r.erradas.length ? ' errada' : (r.falta === 1 ? ' cerca' : '')));
     const etiqueta = r.gano
       ? '<span class="etiqueta-falta urgente">¡BINGO!</span>'
-      : (r.cartones
-          ? '<span class="etiqueta-falta' + (r.falta === 1 ? ' urgente' : '') + '">le falta ' + r.falta + '</span>'
-          : '<span class="etiqueta-falta">sin cartones</span>');
+      : (r.erradas.length
+          ? '<span class="etiqueta-falta mala" title="Marcó ' + r.erradas.join(', ') + '">⚠️ ' +
+            r.erradas.length + ' mal marcada' + (r.erradas.length > 1 ? 's' : '') + '</span>'
+          : (r.cartones
+              ? '<span class="etiqueta-falta' + (r.falta === 1 ? ' urgente' : '') + '">le falta ' + r.falta + '</span>'
+              : '<span class="etiqueta-falta">sin cartones</span>'));
     li.innerHTML =
       '<div class="jugador-linea1">' +
         '<span class="jugador-nombre"><span class="punto ' + (r.conectado ? 'vivo' : 'malo') + '"></span>' +
@@ -2113,7 +2132,9 @@ function dibujarJugadores() {
       '</div>' +
       '<div class="barra-progreso"><i style="width:' + r.progreso + '%"></i></div>' +
       '<div class="jugador-datos">Cartones ' + (r.numeros.length ? '#' + r.numeros.join(', #') : '—') +
-        ' · ' + r.marcadas + ' de ' + r.total + ' marcados</div>';
+        ' · ' + r.marcadas + ' de ' + r.total + ' marcados' +
+        (r.erradas.length ? ' · <b style="color:#FF9AA3">marcó sin salir: ' + r.erradas.join(', ') + '</b>' : '') +
+        '</div>';
     lista.appendChild(li);
   });
 }
@@ -2306,8 +2327,10 @@ function dibujarCarton(c, indice) {
     el.textContent = n;
     el.setAttribute('aria-label', 'Número ' + n);
     el.setAttribute('aria-pressed', String(!!c.marcas[a][b]));
-    if (c.marcas[a][b]) el.classList.add('marcada');
-    else if (salidas[n]) el.classList.add('cantada-sin-marcar');
+    if (c.marcas[a][b]) {
+      el.classList.add('marcada');
+      if (!salidas[n]) el.classList.add('errada');
+    } else if (salidas[n]) el.classList.add('cantada-sin-marcar');
     return el;
   };
 
@@ -2336,7 +2359,11 @@ function pintarEstado(el, r) {
   if (!el) return;
   el.className = 'estado-carton';
   if (r.valido) { el.classList.add('bingo'); el.textContent = '🎉 ' + r.patrones[r.patrones.length - 1]; }
-  else if (r.sinCantar.length) { el.classList.add('cerca'); el.textContent = '⚠️ Marcaste sin cantar: ' + r.sinCantar.join(', '); }
+  else if (r.sinCantar.length) {
+    el.classList.add('alerta');
+    el.textContent = '⚠️ Quita ' + (r.sinCantar.length === 1 ? 'el ' : 'los ') + r.sinCantar.join(', ') +
+                     ': no ' + (r.sinCantar.length === 1 ? 'ha' : 'han') + ' salido';
+  }
   else if (r.porMarcar) { el.classList.add('cerca'); el.textContent = '👀 Te falta marcar ' + r.porMarcar + ' que ya salió'; }
   else if (r.faltanLinea === 1) { el.classList.add('cerca'); el.textContent = '🔥 ¡Te falta 1 para línea!'; }
   else el.textContent = 'Te faltan ' + r.faltanLinea + ' para línea · ' + r.faltanLleno + ' para el cartón lleno';
@@ -2357,6 +2384,7 @@ function refrescarMisCartones() {
       const n = c.tipo === 90 ? c.filas[a][b] : c.cols[a][b];
       const marcada = !!c.marcas[a][b];
       el.classList.toggle('marcada', marcada);
+      el.classList.toggle('errada', marcada && !salidas[n]);
       el.classList.toggle('cantada-sin-marcar', !marcada && !!salidas[n]);
       el.classList.toggle('en-linea', !!r.celdas[a + ',' + b]);
       el.setAttribute('aria-pressed', String(marcada));
@@ -2422,7 +2450,17 @@ async function alternarMarca(caja, celda) {
   celda.classList.toggle('marcada', !!c.marcas[a][b]);
   celda.classList.remove('cantada-sin-marcar');
   celda.setAttribute('aria-pressed', String(!!c.marcas[a][b]));
-  Sonido.iniciar(); Sonido.clic();
+
+  // ¿Marcó un número que todavía no ha salido? Que se entere de una
+  const numero = c.tipo === 90 ? c.filas[a][b] : c.cols[a][b];
+  const salio = app.cantadas.indexOf(numero) >= 0;
+  Sonido.iniciar();
+  if (c.marcas[a][b] && !salio) {
+    Sonido.error();
+    avisar('⚠️ El ' + numero + ' todavía no ha salido. Toca otra vez para quitarlo.', 'error');
+  } else {
+    Sonido.clic();
+  }
   refrescarMisCartones();
   await Sync.escribir(rutaSala('jugadores/' + app.uid + '/cartones/' + c.id + '/marcas'), c.marcas);
 }
