@@ -421,6 +421,11 @@ select{cursor:pointer}
 }
 .entrega.reclamada{border-color:var(--col-g);background:rgba(30,174,110,.10)}
 .entrega-linea{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.puesto{
+  display:inline-block;font-size:.7rem;font-weight:800;padding:2px 9px;border-radius:99px;
+  background:var(--hueco);border:1px solid var(--borde);color:var(--texto-suave);margin-left:4px;
+}
+.puesto.primero{background:var(--dorado);color:#2A1E4D;border-color:transparent}
 .entrega-codigo{font-family:var(--mono);font-weight:800;letter-spacing:.14em;color:var(--dorado);font-size:1rem}
 .entrega-nums{font-size:.78rem;color:var(--texto-suave);font-weight:700}
 .entrega-quien{font-size:.85rem;font-weight:800}
@@ -699,6 +704,14 @@ select{cursor:pointer}
           </select>
         </label>
 
+        <label class="campo" style="width:100%">Ganadores por premio
+          <select id="selGanadores">
+            <option value="balota" selected>Reparten los que cierren con la misma balota</option>
+            <option value="uno">Solo el primero que cante</option>
+            <option value="todos">Todos los que completen</option>
+          </select>
+        </label>
+
         <label class="campo" style="width:100%">Con qué se gana
           <select id="selPremio">
             <option value="linea">Solo línea horizontal</option>
@@ -901,6 +914,7 @@ select{cursor:pointer}
     <h2 id="tituloCanto" style="margin-bottom:4px">🔔 Alguien cantó bingo</h2>
     <p class="nota" id="quienCanto"></p>
     <div class="verificacion" id="verificacionCanto"></div>
+    <p class="nota" id="pistaCanto" style="margin-bottom:10px"></p>
     <div class="fila-botones">
       <button class="btn btn-verde" id="btnAprobarCanto">✅ Confirmar y anunciar</button>
       <button class="btn" id="btnRechazarCanto">Descartar</button>
@@ -912,7 +926,11 @@ select{cursor:pointer}
   <div class="caja-modal festejo">
     <div class="titulo-bingo" id="tituloFestejo">¡BINGO!</div>
     <p id="detalleFestejo" style="font-weight:700;font-size:1.1rem;margin-top:10px"></p>
-    <button class="btn btn-primario" id="cerrarFestejo" style="width:100%;margin-top:18px">Seguir jugando</button>
+    <p class="nota" id="pistaEtapa" style="margin-top:6px"></p>
+    <div class="fila-botones" style="margin-top:18px">
+      <button class="btn btn-verde oculto" id="btnSeguirLleno">🎯 Seguir por cartón lleno</button>
+      <button class="btn btn-primario" id="cerrarFestejo">Seguir jugando</button>
+    </div>
   </div>
 </div>
 
@@ -1062,6 +1080,9 @@ const SyncNube = {
   actualizar(ruta, obj) { return this.m.update(this.m.ref(this.db, ruta), obj); },
   borrar(ruta) { return this.m.remove(this.m.ref(this.db, ruta)); },
 
+  /* La hora la pone el servidor: así nadie gana por tener el reloj adelantado. */
+  marcaServidor() { return this.m.serverTimestamp(); },
+
   alDesconectar(ruta, valor) {
     try { this.m.onDisconnect(this.m.ref(this.db, ruta)).set(valor); } catch (e) {}
   },
@@ -1164,6 +1185,7 @@ const SyncPrueba = {
 
   borrar(ruta) { return this.escribir(ruta, null); },
   alDesconectar() { /* sin equivalente en modo prueba */ },
+  marcaServidor() { return Date.now(); },
 
   /* Lee la base UNA sola vez para todos los oyentes, en vez de una por cada uno. */
   notificarTodos() {
@@ -1269,6 +1291,8 @@ const app = {
   entregas: {},
   entrega: '',
   chat: {},
+  yaCante: {},
+  reglaGanador: 'balota',
   cambios: 0,
   auto: false,
   temporizador: null,
@@ -1486,6 +1510,49 @@ function armarResultado(c, cantadas, patrones, celdas, lleno, faltanLinea, falta
   };
 }
 
+/** Devuelve las casillas que forman un patrón, para saber con qué bola se cerró. */
+function coordsDePatron(nombre, tipo) {
+  const todas = [];
+  if (tipo === 90) {
+    const m = nombre.match(/fila (\d)/);
+    if (m) { const r = Number(m[1]) - 1; for (let c = 0; c < 9; c++) todas.push([r, c]); return todas; }
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 9; c++) todas.push([r, c]);
+    return todas;
+  }
+  let m = nombre.match(/horizontal · fila (\d)/);
+  if (m) { const r = Number(m[1]) - 1; for (let c = 0; c < 5; c++) todas.push([c, r]); return todas; }
+  m = nombre.match(/columna ([BINGO])/);
+  if (m) { const c = LETRAS.indexOf(m[1]); for (let r = 0; r < 5; r++) todas.push([c, r]); return todas; }
+  if (nombre.indexOf('↘') >= 0) { for (let i = 0; i < 5; i++) todas.push([i, i]); return todas; }
+  if (nombre.indexOf('↗') >= 0) { for (let i = 0; i < 5; i++) todas.push([i, 4 - i]); return todas; }
+  for (let c = 0; c < 5; c++) for (let r = 0; r < 5; r++) todas.push([c, r]);   // cartón lleno
+  return todas;
+}
+
+/**
+ * Posición de la bola con la que se cerró el patrón.
+ * Es objetivo: no depende de cuándo tocó el botón el jugador.
+ */
+function bolaQueCerro(carton, nombrePatron, cantadas) {
+  const coords = coordsDePatron(nombrePatron, carton.tipo);
+  let mayor = -1;
+  for (const p of coords) {
+    const n = carton.tipo === 90 ? carton.filas[p[0]][p[1]] : carton.cols[p[0]][p[1]];
+    if (!n) continue;                       // el FREE no cuenta
+    const i = cantadas.indexOf(n);
+    if (i < 0) return -1;                   // incompleto
+    if (i > mayor) mayor = i;
+  }
+  return mayor;                             // 0 = primera bola cantada
+}
+
+/** Convierte el nombre del patrón en una clave que la base acepte. */
+function clavePatron(p) {
+  return String(p || '').toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_').slice(0, 40);
+}
+
 /** Texto legible del objetivo de la partida. */
 function textoPremio(modo) {
   if (modo === 'lleno') return 'Cartón lleno';
@@ -1542,7 +1609,7 @@ async function crearSala() {
   }
   app.codigo = codigo;
   app.rol = 'presentador';
-  await Sync.escribir(rutaSala('info'), { tipo: 75, ronda: 1, premio: 'cualquiera', creada: Date.now() });
+  await Sync.escribir(rutaSala('info'), { tipo: 75, ronda: 1, premio: 'cualquiera', ganadores: 'balota', creada: Date.now() });
   await Sync.escribir(rutaSala('cantadas'), []);
   await generarMazo(75, 75);
   suscribir();
@@ -1640,6 +1707,7 @@ async function ingresarComo(nombre, esRegreso) {
   app.misCartones = existente && existente.cartones
     ? Object.keys(existente.cartones).sort((a, b) => Number(a) - Number(b)).map((k) => sanear(existente.cartones[k]))
     : [];
+  app.yaCante = (existente && existente.cantados) || {};
 
   await Sync.actualizar(rutaSala('jugadores/' + uid), {
     nombre: nombre, conectado: true, visto: Date.now(), entrega: codEntrega
@@ -1852,8 +1920,18 @@ function suscribir() {
     const tipoNuevo = info.tipo === 90 ? 90 : 75;
     const cambioTipo = tipoNuevo !== app.tipo;
     app.tipo = tipoNuevo;
+    const premioAntes = app.premio;
     app.premio = info.premio || 'cualquiera';
+    app.reglaGanador = info.ganadores || 'balota';
+    if ($('#selGanadores')) $('#selGanadores').value = app.reglaGanador;
     if ($('#selPremio')) $('#selPremio').value = app.premio;
+    if (premioAntes && premioAntes !== app.premio && app.rol === 'jugador' && app.uid) {
+      // Cambió el objetivo: el patrón nuevo sí se puede cantar
+      app.yaCante = {};
+      Sync.escribir(rutaSala('jugadores/' + app.uid + '/cantados'), null);
+      refrescarMisCartones();
+      avisar('🎯 Ahora se gana con: ' + textoPremio(app.premio).toLowerCase());
+    }
     if (app.rol === 'jugador' && app.uid) actualizarControlesJugador();
     if ($('#objetivoJugador')) $('#objetivoJugador').innerHTML = '🎯 Se gana con: <b>' + textoPremio(app.premio) + '</b>';
     if (app.rol === 'jugador') refrescarMisCartones();
@@ -1869,6 +1947,8 @@ function suscribir() {
     }
     if (app.rol === 'jugador' && info.ronda && info.ronda !== app.ronda) {
       app.ronda = info.ronda;
+      app.yaCante = {};
+      Sync.escribir(rutaSala('jugadores/' + app.uid + '/cantados'), null);
       reiniciarMisMarcas();
       avisar('Empezó una partida nueva 🎲');
     }
@@ -1914,6 +1994,18 @@ function suscribir() {
     Sync.escuchar(rutaSala('entregas'), (e) => { app.entregas = e || {}; dibujarReparto(); });
     Sync.escuchar(rutaSala('cantos'), (c) => {
       app.cantos = c || {};
+      if (app.cantoEnPantalla && app.cantos[app.cantoEnPantalla]) {
+        const cola = cantosEnEspera();
+        if (cola.length && cola[0] !== app.cantoEnPantalla) {
+          // Llegó alguien que cerró con una balota anterior: ese va de primero
+          const antes = app.cantos[cola[0]].nombre;
+          app.cantoEnPantalla = null;
+          mostrarCanto(cola[0]);
+          avisar('⚠️ ' + antes + ' cerró con una balota anterior. Se atiende primero.', 'error');
+        } else {
+          pintarCabeceraCanto(app.cantoEnPantalla);
+        }
+      }
       revisarCantosPendientes();
     });
   }
@@ -2148,7 +2240,9 @@ function dibujarGanadores() {
   claves.forEach((k) => {
     const g = app.ganadores[k];
     const li = document.createElement('li');
-    li.innerHTML = '<span>🏅 <b>' + escapar(g.nombre) + '</b><br><small>' + escapar(g.patron) + '</small></span>' +
+    li.innerHTML = '<span>🏅 <b>' + escapar(g.nombre) + '</b>' +
+                   (g.reparte ? ' <span class="puesto">premio ÷ ' + g.reparte + '</span>' : '') +
+                   '<br><small>' + escapar(g.patron) + '</small></span>' +
                    '<small>' + new Date(g.hora || Date.now()).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }) + '</small>';
     lista.appendChild(li);
   });
@@ -2156,9 +2250,32 @@ function dibujarGanadores() {
 
 /* ---------- Cantos de bingo ---------- */
 function revisarCantosPendientes() {
-  const pendientes = Object.keys(app.cantos).filter((k) => app.cantos[k] && app.cantos[k].estado === 'pendiente');
+  const pendientes = cantosEnEspera();
   if (!pendientes.length || app.cantoEnPantalla) return;
   mostrarCanto(pendientes[0]);
+}
+
+/**
+ * Cantos sin resolver, ordenados por la BOLA con que se completó el cartón.
+ * Si empatan en la misma bola, desempata la hora del servidor.
+ */
+function cantosEnEspera() {
+  return Object.keys(app.cantos || {})
+    .filter((k) => app.cantos[k] && app.cantos[k].estado === 'pendiente')
+    .sort((a, b) => {
+      const ca = app.cantos[a], cb = app.cantos[b];
+      const va = ca.cerroEn === undefined ? 9999 : ca.cerroEn;
+      const vb = cb.cerroEn === undefined ? 9999 : cb.cerroEn;
+      if (va !== vb) return va - vb;
+      return (ca.hora || 0) - (cb.hora || 0);
+    });
+}
+
+/** Los que cerraron con la MISMA bola que el canto dado: empatan y reparten. */
+function empatadosCon(idCanto) {
+  const ref = app.cantos[idCanto];
+  if (!ref || ref.cerroEn === undefined) return [];
+  return cantosEnEspera().filter((k) => k !== idCanto && app.cantos[k].cerroEn === ref.cerroEn);
 }
 
 function mostrarCanto(idCanto) {
@@ -2172,7 +2289,8 @@ function mostrarCanto(idCanto) {
   const jugador = app.jugadores[canto.uid];
   const cartonCrudo = jugador && jugador.cartones ? jugador.cartones[canto.cartonId] : null;
   const caja = $('#verificacionCanto');
-  $('#quienCanto').textContent = canto.nombre + ' dice que hizo bingo';
+
+  pintarCabeceraCanto(idCanto);
 
   if (!cartonCrudo) {
     caja.className = 'verificacion mal';
@@ -2197,7 +2315,43 @@ function mostrarCanto(idCanto) {
     caja.dataset.valido = r.valido ? '1' : '0';
     caja.dataset.patron = r.patrones[r.patrones.length - 1] || '';
   }
+  $('#pistaCanto').textContent = app.reglaGanador === 'balota'
+    ? 'Espera dos o tres segundos antes de confirmar, por si alguien más cerró con la misma balota.'
+    : '';
   $('#modalCanto').classList.add('abierto');
+}
+
+/** Cabecera de la alerta: quién cantó, en qué puesto y cuántos vienen detrás. */
+function pintarCabeceraCanto(idCanto) {
+  const canto = app.cantos[idCanto];
+  if (!canto || !$('#quienCanto')) return;
+  const cola = cantosEnEspera();
+  const resueltos = Object.keys(app.cantos || {})
+    .filter((k) => app.cantos[k] && app.cantos[k].estado !== 'pendiente').length;
+  const pos = cola.indexOf(idCanto);
+  const puesto = resueltos + (pos < 0 ? 0 : pos) + 1;
+  const primero = cola.length ? app.cantos[cola[0]].hora : canto.hora;
+  const desfase = Math.max(0, (canto.hora || 0) - (primero || 0));
+
+  let h = '<b>' + escapar(canto.nombre) + '</b>' + (canto.carton ? ' · cartón #' + canto.carton : '');
+  if (canto.cerroEn >= 0) {
+    h += '<br><span class="puesto primero">Cerró con la bola ' + canto.bola +
+         '</span> <span class="puesto">la ' + (canto.cerroEn + 1) + 'ª cantada</span>';
+  }
+  if (puesto === 1) {
+    const empatan = empatadosCon(idCanto);
+    if (empatan.length) {
+      h += '<br><b style="color:#FFC93C">🤝 Empata con ' +
+           escapar(empatan.map((k) => app.cantos[k].nombre).join(', ')) +
+           ' — cerraron con la misma balota</b>';
+    } else if (cola.length > 1) {
+      h += '<br><span class="nota">Hay ' + (cola.length - 1) + ' esperando detrás, con bolas posteriores</span>';
+    }
+  } else {
+    h += ' <span class="puesto">' + puesto + 'º en cerrar</span>';
+    if (desfase > 0) h += ' · cantó ' + (desfase / 1000).toFixed(1) + ' s después';
+  }
+  $('#quienCanto').innerHTML = h;
 }
 
 function miniCartonHTML(c, r) {
@@ -2233,10 +2387,50 @@ async function resolverCanto(aprobar) {
   await Sync.actualizar(rutaSala('cantos/' + id), { estado: aprobar ? 'aprobado' : 'rechazado' });
 
   if (aprobar) {
+    const patron = caja.dataset.patron || 'Bingo';
+
+    if (app.reglaGanador === 'balota' || app.reglaGanador === 'uno') {
+      // Quién más cerró con la MISMA balota: esos reparten
+      const empatan = app.reglaGanador === 'balota' ? empatadosCon(id) : [];
+      const equipo = [canto].concat(empatan.map((k) => app.cantos[k]));
+      const cuantos = equipo.length;
+
+      for (const k of empatan) await Sync.actualizar(rutaSala('cantos/' + k), { estado: 'aprobado' });
+      for (const g of equipo) {
+        await Sync.escribir(rutaSala('ganadores/' + idNuevo()), {
+          nombre: g.nombre, patron: patron, hora: Date.now(),
+          reparte: cuantos > 1 ? cuantos : 0
+        });
+      }
+
+      // Los que cerraron con una bola posterior quedan por fuera
+      const tarde = cantosEnEspera().filter((k) => k !== id && empatan.indexOf(k) < 0);
+      for (const k of tarde) await Sync.actualizar(rutaSala('cantos/' + k), { estado: 'tarde' });
+
+      let aviso = cuantos > 1
+        ? '🏆 Empate en la bola ' + canto.bola + ': ' + equipo.map((g) => g.nombre).join(' y ') +
+          ' ganan ' + patron.toLowerCase() + '. El premio se divide en ' + cuantos + ' partes iguales.'
+        : '🏆 ' + canto.nombre + ' ganó ' + patron.toLowerCase() + ' (cerró con la bola ' + canto.bola + ').';
+      if (tarde.length) {
+        aviso += ' ' + tarde.map((k) => app.cantos[k].nombre).join(', ') +
+                 ' también completó, pero con una balota posterior.';
+      }
+      if (app.premio !== 'lleno') {
+        await Sync.actualizar(rutaSala('info'), { premio: 'lleno' });
+        app.premio = 'lleno';
+        if ($('#selPremio')) $('#selPremio').value = 'lleno';
+        aviso += ' Seguimos por el cartón lleno.';
+      }
+      await Sync.escribir(rutaSala('chat/' + idNuevo()), {
+        nombre: 'Presentador', rol: 'presentador', texto: aviso, hora: Date.now()
+      });
+      $('#modalCanto').classList.remove('abierto');
+      app.cantoEnPantalla = null;
+      return;
+    }
+
     await Sync.escribir(rutaSala('ganadores/' + idNuevo()), {
-      nombre: canto.nombre,
-      patron: caja.dataset.patron || 'Bingo',
-      hora: Date.now()
+      nombre: canto.nombre, patron: patron, hora: Date.now()
     });
   }
 
@@ -2419,10 +2613,25 @@ async function recogerMisCartones() {
 function actualizarBotonCantar() {
   const btn = $('#btnCantar');
   if (!btn) return;
-  const puede = (app.misCartones || []).some((c) => evaluar(c, app.cantadas).valido);
-  btn.disabled = !puede;
-  btn.classList.toggle('listo', puede);
-  btn.textContent = puede ? '🎉 ¡Cantar bingo!' : '🎉 ¡Bingo!';
+  const pendiente = patronPorCantar();
+  btn.disabled = !pendiente;
+  btn.classList.toggle('listo', !!pendiente);
+  btn.textContent = pendiente ? '🎉 ¡Cantar bingo!' : '🎉 ¡Bingo!';
+}
+
+/** Busca un patrón completo que este jugador todavía no haya cantado. */
+function patronPorCantar() {
+  const lista = app.misCartones || [];
+  for (let i = 0; i < lista.length; i++) {
+    const r = evaluar(lista[i], app.cantadas);
+    if (!r.valido) continue;
+    for (let k = r.patrones.length - 1; k >= 0; k--) {
+      if (!app.yaCante[clavePatron(r.patrones[k])]) {
+        return { carton: lista[i], patron: r.patrones[k] };
+      }
+    }
+  }
+  return null;
 }
 
 async function guardarCarton(c) {
@@ -2466,16 +2675,25 @@ async function alternarMarca(caja, celda) {
 }
 
 async function cantarBingo() {
-  const ganador = (app.misCartones || []).find((c) => evaluar(c, app.cantadas).valido);
-  if (!ganador) { avisar('Todavía no tienes un bingo válido', 'error'); Sonido.error(); return; }
-  const r = evaluar(ganador, app.cantadas);
+  const pendiente = patronPorCantar();
+  if (!pendiente) { avisar('Todavía no tienes un bingo nuevo que cantar', 'error'); Sonido.error(); return; }
+
+  const clave = clavePatron(pendiente.patron);
+  app.yaCante[clave] = 1;                 // no se puede cantar dos veces lo mismo
+  actualizarBotonCantar();
+
+  const indiceBola = bolaQueCerro(pendiente.carton, pendiente.patron, app.cantadas);
+  await Sync.escribir(rutaSala('jugadores/' + app.uid + '/cantados/' + clave), true);
   await Sync.escribir(rutaSala('cantos/' + idNuevo()), {
     uid: app.uid,
     nombre: Prefs.datos.nombre || 'Jugador',
-    cartonId: ganador.id,
-    patron: r.patrones[r.patrones.length - 1],
+    cartonId: pendiente.carton.id,
+    carton: pendiente.carton.n || 0,
+    patron: pendiente.patron,
+    cerroEn: indiceBola,                          // posición de la bola que lo completó
+    bola: app.cantadas[indiceBola] || 0,          // número de esa bola
     estado: 'pendiente',
-    hora: Date.now()
+    hora: Sync.marcaServidor()
   });
   Sonido.iniciar(); Sonido.fanfarria();
   avisar('¡Bingo enviado! El presentador lo está verificando 🎉', 'exito');
@@ -2548,6 +2766,29 @@ function festejar(g) {
   Sonido.iniciar(); Sonido.fanfarria();
   Voz.decir('¡Bingo! Ganó ' + g.nombre);
   $('#detalleFestejo').textContent = g.nombre + ' — ' + g.patron;
+
+  // El presentador decide si el premio queda abierto o se pasa de etapa
+  const puedeSubir = app.rol === 'presentador' && app.premio !== 'lleno' && app.reglaGanador === 'todos';
+  $('#btnSeguirLleno').classList.toggle('oculto', !puedeSubir);
+  if (puedeSubir) {
+    const esperando = Object.keys(app.cantos || {})
+      .filter((k) => app.cantos[k] && app.cantos[k].estado === 'pendiente')
+      .map((k) => app.cantos[k].nombre);
+    $('#btnSeguirLleno').textContent = '🔒 Cerrar y seguir por cartón lleno';
+    $('#cerrarFestejo').textContent = esperando.length ? 'Revisar los que faltan' : 'Dejar el premio abierto';
+    $('#pistaEtapa').innerHTML = (esperando.length
+        ? '<b style="color:#FFC93C">⚠️ ' + escapar(esperando.join(', ')) +
+          ' también completó y está esperando revisión.</b><br>'
+        : '') +
+      '<b>Cerrar:</b> nadie más gana ' + (app.premio === 'linea' ? 'línea' : 'este premio') +
+      ', la partida sigue con las mismas bolas por el cartón lleno.<br>' +
+      '<b>Dejar abierto:</b> otros jugadores pueden seguir cantando la suya.';
+  } else {
+    $('#cerrarFestejo').textContent = 'Seguir jugando';
+    $('#pistaEtapa').textContent = app.rol === 'presentador'
+      ? 'Si quieres cambiar de premio, usa el selector "Con qué se gana".'
+      : '';
+  }
   $('#modalFestejo').classList.add('abierto');
   Confeti.lanzar(180);
   if (app.cierreFestejo) clearTimeout(app.cierreFestejo);
@@ -2677,9 +2918,19 @@ function conectarEventos() {
     avisar('Ahora es bingo de ' + t + ' bolas');
   });
 
+  $('#selGanadores').addEventListener('change', async (e) => {
+    app.reglaGanador = e.target.value;
+    await Sync.actualizar(rutaSala('info'), { ganadores: app.reglaGanador });
+    avisar(app.reglaGanador === 'balota'
+      ? 'Los que cierren con la misma balota se reparten el premio'
+      : (app.reglaGanador === 'uno' ? 'Gana solo el primero que cante'
+                                    : 'Pueden ganar todos los que completen'));
+  });
+
   $('#selPremio').addEventListener('change', async (e) => {
     app.premio = e.target.value;
     await Sync.actualizar(rutaSala('info'), { premio: app.premio });
+    await Sync.escribir(rutaSala('cantos'), null);
     dibujarJugadores();
     avisar('Ahora se gana con: ' + textoPremio(app.premio).toLowerCase());
   });
@@ -2823,7 +3074,30 @@ function conectarEventos() {
   });
   $('#btnAyuda').addEventListener('click', () => $('#modalAyuda').classList.add('abierto'));
   $('#cerrarAyuda').addEventListener('click', () => $('#modalAyuda').classList.remove('abierto'));
-  $('#cerrarFestejo').addEventListener('click', () => $('#modalFestejo').classList.remove('abierto'));
+  $('#cerrarFestejo').addEventListener('click', () => {
+    $('#modalFestejo').classList.remove('abierto');
+    if (app.rol === 'presentador') setTimeout(revisarCantosPendientes, 300);
+  });
+
+  $('#btnSeguirLleno').addEventListener('click', async () => {
+    // Puede haber empates esperando revisión: que no se pierdan sin avisar
+    const enEspera = Object.keys(app.cantos || {})
+      .filter((k) => app.cantos[k] && app.cantos[k].estado === 'pendiente')
+      .map((k) => app.cantos[k].nombre);
+    if (enEspera.length) {
+      const ok = window.confirm(
+        'Ojo: ' + enEspera.join(', ') + ' también completó la línea y está esperando que la revises.\n\n' +
+        'Si cierras ahora, se queda sin premio.\n\n' +
+        '¿Cerrar de todas formas?');
+      if (!ok) { $('#modalFestejo').classList.remove('abierto'); revisarCantosPendientes(); return; }
+    }
+    app.premio = 'lleno';
+    $('#selPremio').value = 'lleno';
+    await Sync.actualizar(rutaSala('info'), { premio: 'lleno' });
+    await Sync.escribir(rutaSala('cantos'), null);
+    $('#modalFestejo').classList.remove('abierto');
+    avisar('🎯 Segunda etapa: ahora se gana con cartón lleno', 'exito');
+  });
 
   $$('.modal').forEach((m) => m.addEventListener('click', (ev) => {
     if (ev.target === m && m.id !== 'modalNombre' && m.id !== 'modalCanto') m.classList.remove('abierto');
@@ -2882,7 +3156,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 else arrancar();
 
 // Expuesto para pruebas automatizadas
-window.__bingo = { app: app, Sync: Sync, evaluar: evaluar, sanear: sanear, generarCarton: generarCarton,
+window.__bingo = { app: app, Sync: Sync, evaluar: evaluar, sanear: sanear, generarCarton: generarCarton, festejar: festejar, revisarCantosPendientes: revisarCantosPendientes, cantosEnEspera: cantosEnEspera, empatadosCon: empatadosCon, bolaQueCerro: bolaQueCerro,
                    entrarSala: entrarSala, crearSala: crearSala, Prefs: Prefs };
 </script>
 </body>
